@@ -51,7 +51,7 @@
         </div>
 
         <!-- Film Strip Photo Reels -->
-        <div class="film-reels-section">
+        <div class="film-reels-section" aria-label="photo reels — drag to scroll, click a photo to open it">
             <div class="film-reel-container">
                 <div class="film-reel reel-1" id="filmReel1">
                     <!-- Photos will be inserted by JS -->
@@ -74,6 +74,12 @@
             <div class="modal-photos" id="modalPhotos">
                 <!-- Photos will be inserted here -->
             </div>
+            <div class="gallery-nav">
+                <button class="gallery-btn" id="galleryPrev" aria-label="previous photo">&larr;</button>
+                <span class="gallery-counter" id="galleryCounter"></span>
+                <button class="gallery-btn" id="galleryNext" aria-label="next photo">&rarr;</button>
+            </div>
+            <button class="gallery-globe-btn" id="galleryGlobe">see it on the globe</button>
         </div>
     </div>
 

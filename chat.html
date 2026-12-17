@@ -44,6 +44,7 @@
             <div class="chat-content">
                 <div class="spinner-container">
                     <div class="spinner-wrapper">
+                        <div class="spinner-lens" id="spinnerLens"></div>
                         <div class="spinner-items" id="spinnerItems">
                             <!-- Spinner items will be populated by JavaScript -->
                         </div>
@@ -51,8 +52,19 @@
                     <button class="random-btn" id="randomBtn">spin the wheel</button>
                 </div>
                 <div class="interest-display">
-                    <div class="interest-image-container">
-                        <img src="" alt="" class="interest-image" id="interestImage">
+                    <div class="holo-stage">
+                        <div class="holo-float">
+                            <div class="holo-materialize" id="holoMaterialize">
+                                <div class="holo-spin">
+                                    <img src="" alt="" class="interest-image" id="interestImage">
+                                    <div class="holo-scan" id="holoScan"></div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="holo-shadow"></div>
+                    </div>
+                    <div class="interest-caption">
+                        <div class="interest-dots" id="interestDots" aria-label="jump to an interest"></div>
                     </div>
                 </div>
             </div>
