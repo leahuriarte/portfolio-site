@@ -334,7 +334,7 @@ class SpinnerManager {
                 image: 'images/interests/coaster.png'
             },
             {
-                name: 'claude (anthropic pls hire me)',
+                name: 'claude',
                 image: 'images/interests/claude.png'
             },
             {
@@ -396,10 +396,47 @@ class SpinnerManager {
         window.addEventListener('resize', () => {
             this.measure();
             this.draw();
+            const pic = this.trimmed[this.shownIndex];
+            if (pic) this.sizePicture(pic.w, pic.h);
         });
 
+        this.buildCaption();
         this.draw();
         this.updateImage(0);
+    }
+
+    buildCaption() {
+        this.lens = document.getElementById('spinnerLens');
+        const dots = document.getElementById('interestDots');
+        if (!dots) return;
+
+        this.dots = this.interests.map((interest, index) => {
+            const dot = document.createElement('button');
+            dot.className = 'interest-dot';
+            dot.type = 'button';
+            dot.setAttribute('aria-label', interest.name);
+            dot.addEventListener('click', () => {
+                // Take the short way round to the picked interest
+                const current = this.wrap(Math.round(this.target));
+                let delta = this.wrap(index - current);
+                if (delta > this.count / 2) delta -= this.count;
+                this.spinning = false;
+                this.moveTo(Math.round(this.target) + delta);
+            });
+            dots.appendChild(dot);
+            return dot;
+        });
+    }
+
+    updateCaption(index) {
+        if (this.dots) this.dots.forEach((dot, i) => dot.classList.toggle('active', i === index));
+    }
+
+    popLens() {
+        if (!this.lens) return;
+        this.lens.classList.remove('pop');
+        void this.lens.offsetWidth; // restart the animation
+        this.lens.classList.add('pop');
     }
 
     renderSpinner() {
@@ -416,11 +453,72 @@ class SpinnerManager {
     }
 
     preloadImages() {
-        // Avoid a blank flash the first time each picture is shown
-        this.interests.forEach((interest) => {
+        // Load every picture up front and crop away its empty transparent border,
+        // so each one can be sized by what is actually drawn in it
+        this.trimmed = {};
+        this.interests.forEach((interest, index) => {
             const img = new Image();
+            img.onload = () => {
+                this.trimmed[index] = this.trimImage(img) || { src: interest.image, w: img.naturalWidth, h: img.naturalHeight };
+                if (index === this.shownIndex) this.showPicture(index);
+            };
             img.src = interest.image;
         });
+    }
+
+    trimImage(img) {
+        try {
+            const w = img.naturalWidth;
+            const h = img.naturalHeight;
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0);
+            const data = ctx.getImageData(0, 0, w, h).data;
+
+            let x0 = w, y0 = h, x1 = -1, y1 = -1;
+            for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) {
+                    if (data[(y * w + x) * 4 + 3] > 20) {
+                        if (x < x0) x0 = x;
+                        if (x > x1) x1 = x;
+                        if (y < y0) y0 = y;
+                        if (y > y1) y1 = y;
+                    }
+                }
+            }
+            if (x1 < 0) return null;
+
+            const cw = x1 - x0 + 1;
+            const ch = y1 - y0 + 1;
+            const out = document.createElement('canvas');
+            out.width = cw;
+            out.height = ch;
+            out.getContext('2d').drawImage(canvas, x0, y0, cw, ch, 0, 0, cw, ch);
+            return { src: out.toDataURL('image/png'), w: cw, h: ch };
+        } catch (err) {
+            return null; // e.g. opened from file:// — fall back to the original picture
+        }
+    }
+
+    sizePicture(w, h) {
+        // Give every picture about the same visual weight, centred in the display
+        const stage = this.interestImage.closest('.holo-stage');
+        if (!stage) return;
+        const boxW = stage.clientWidth * 0.92;
+        const boxH = stage.clientHeight - 40;
+        const side = Math.min(boxW, boxH) * 0.8;
+        let scale = Math.sqrt((side * side) / (w * h));
+        scale = Math.min(scale, boxW / w, boxH / h);
+
+        const width = Math.round(w * scale);
+        const height = Math.round(h * scale);
+        this.interestImage.style.width = `${width}px`;
+        this.interestImage.style.height = `${height}px`;
+
+        const shadow = stage.querySelector('.holo-shadow');
+        if (shadow) shadow.style.width = `${Math.round(width * 0.7)}px`;
     }
 
     measure() {
@@ -471,6 +569,7 @@ class SpinnerManager {
         if (settled) {
             this.rafId = null;
             this.updateImage(this.wrap(Math.round(this.pos)));
+            this.popLens();
         } else {
             // Update the picture as soon as the wheel is landing on an item
             if (!this.dragging && !this.spinning && Math.abs(this.target - this.pos) < 0.5) {
@@ -623,11 +722,41 @@ class SpinnerManager {
         const interest = this.interests[index];
         if (this.interestImage && interest) {
             this.shownIndex = index;
-            this.interestImage.src = interest.image;
             this.interestImage.alt = interest.name;
+            this.showPicture(index);
+            this.updateCaption(index);
+
+            // Hologram: replay the "fade in" each time the interest changes
+            const mat = document.getElementById('holoMaterialize');
+            if (mat) {
+                mat.classList.remove('is-materializing');
+                void mat.offsetWidth; // restart the animation
+                mat.classList.add('is-materializing');
+            }
 
             this.interestImage.onerror = () => {
                 console.log(`Image not found: ${interest.image}`);
+            };
+        }
+    }
+
+    showPicture(index) {
+        const interest = this.interests[index];
+        // Use the cropped picture once it is ready, the original until then
+        const pic = this.trimmed && this.trimmed[index];
+        const src = pic ? pic.src : interest.image;
+
+        this.interestImage.src = src;
+        const scan = document.getElementById('holoScan');
+        if (scan) scan.style.setProperty('--holo-img', `url("${src}")`);
+
+        if (pic) {
+            this.sizePicture(pic.w, pic.h);
+        } else {
+            this.interestImage.onload = () => {
+                if (this.shownIndex === index && !(this.trimmed && this.trimmed[index])) {
+                    this.sizePicture(this.interestImage.naturalWidth, this.interestImage.naturalHeight);
+                }
             };
         }
     }
