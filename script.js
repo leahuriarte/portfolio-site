@@ -313,6 +313,11 @@ class ScrollEffects {
 }
 
 // Spinner Manager
+// The wheel's position is one continuous number (`pos`, measured in items) that
+// is drawn every animation frame. Because the drawn copy is always the middle one
+// (pos wrapped modulo the list length), the list loops forever with no
+// snap-back jumps, and any move (scroll, drag, click, random spin) can interrupt
+// any other without stacking CSS transitions or timeouts.
 class SpinnerManager {
     constructor() {
         this.interests = [
@@ -352,299 +357,275 @@ class SpinnerManager {
                 name: 'jorts (the best article of clothing ever invented)',
                 image: 'images/interests/jorts.png'
             },
-            
         ];
 
         this.spinnerItems = document.getElementById('spinnerItems');
         this.randomBtn = document.getElementById('randomBtn');
         this.interestImage = document.getElementById('interestImage');
-        this.currentIndex = 0;
-        this.isScrolling = false;
+
+        this.copies = 5;
+        this.pos = 0;            // current position, in items (any real number)
+        this.target = 0;         // where pos is easing towards
+        this.ease = 12;          // higher = snappier settling for normal moves
+        this.spinning = false;   // random spin uses a slower ease
+        this.dragging = false;
+        this.rafId = null;
+        this.lastFrame = 0;
+        this.selectedGlobal = -1;
+        this.shownIndex = -1;
+        this.wheelAcc = 0;
+        this.wheelTimer = null;
 
         if (this.spinnerItems && this.randomBtn) {
             this.init();
         }
     }
 
+    get count() {
+        return this.interests.length;
+    }
+
     init() {
         this.renderSpinner();
-        this.randomBtn.addEventListener('click', () => this.spinToRandom());
-        this.spinnerItems.addEventListener('wheel', (e) => this.handleScroll(e));
+        this.preloadImages();
+        this.measure();
 
-        // Make spinner items clickable
-        this.spinnerItems.addEventListener('click', (e) => {
-            const item = e.target.closest('.spinner-item');
-            if (item) {
-                const index = parseInt(item.dataset.index);
-                const copyIndex = parseInt(item.dataset.copy);
-                this.scrollToIndexAndCopy(index, copyIndex);
-            }
+        this.randomBtn.addEventListener('click', () => this.spinToRandom());
+        this.wrapper.addEventListener('wheel', (e) => this.handleWheel(e), { passive: false });
+        this.addDragFunctionality();
+        window.addEventListener('resize', () => {
+            this.measure();
+            this.draw();
         });
 
-        // Add drag functionality
-        this.addDragFunctionality();
-
-        // Set initial image
+        this.draw();
         this.updateImage(0);
     }
 
-    addDragFunctionality() {
-        let isDragging = false;
-        let startY = 0;
-        let startScrollY = 0;
-        let currentTransform = 0;
-
-        const wrapper = this.spinnerItems.parentElement;
-
-        wrapper.addEventListener('mousedown', (e) => {
-            isDragging = true;
-            startY = e.clientY;
-            const transform = this.spinnerItems.style.transform;
-            const match = transform.match(/translateY\((-?\d+\.?\d*)px\)/);
-            startScrollY = match ? parseFloat(match[1]) : 0;
-            wrapper.style.cursor = 'grabbing';
-        });
-
-        document.addEventListener('mousemove', (e) => {
-            if (!isDragging) return;
-
-            const deltaY = e.clientY - startY;
-            currentTransform = startScrollY + deltaY;
-            this.spinnerItems.style.transition = 'none';
-            this.spinnerItems.style.transform = `translateY(${currentTransform}px)`;
-        });
-
-        document.addEventListener('mouseup', () => {
-            if (!isDragging) return;
-            isDragging = false;
-            wrapper.style.cursor = 'grab';
-
-            // Snap to nearest item
-            const itemHeight = 100;
-            const containerHeight = 500;
-            const copies = 5;
-            const middleCopy = Math.floor(copies / 2);
-
-            // Calculate which item we're closest to
-            const currentOffset = currentTransform;
-            const baseOffset = containerHeight / 2 - itemHeight / 2;
-            const totalOffset = currentOffset - baseOffset;
-            const totalItems = this.interests.length;
-
-            // Find nearest item across all copies
-            const nearestTotalIndex = Math.round(-totalOffset / itemHeight);
-            const nearestIndex = ((nearestTotalIndex % totalItems) + totalItems) % totalItems;
-
-            this.spinnerItems.style.transition = 'transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1)';
-            this.scrollToIndex(nearestIndex);
-        });
-
-        wrapper.style.cursor = 'grab';
-    }
-
     renderSpinner() {
-        // Create multiple copies for infinite scroll effect
-        const copies = 5;
+        // Several copies of the list so the wheel looks endless in both directions
         let html = '';
-
-        for (let i = 0; i < copies; i++) {
+        for (let copy = 0; copy < this.copies; copy++) {
             this.interests.forEach((interest, index) => {
-                const actualIndex = index;
-                html += `<div class="spinner-item" data-index="${actualIndex}" data-copy="${i}">${interest.name}</div>`;
+                html += `<div class="spinner-item" data-index="${index}">${interest.name}</div>`;
             });
         }
-
         this.spinnerItems.innerHTML = html;
-
-        // Start with middle copy centered to create infinite look
-        const itemHeight = 100;
-        const containerHeight = 500;
-        const middleCopy = Math.floor(copies / 2);
-        // Center the first item of the middle copy
-        const offset = -(middleCopy * this.interests.length * itemHeight) + (containerHeight / 2 - itemHeight / 2);
-        this.spinnerItems.style.transform = `translateY(${offset}px)`;
+        this.items = Array.from(this.spinnerItems.children);
+        this.wrapper = this.spinnerItems.parentElement;
     }
 
-    scrollToIndexAndCopy(index, copyIndex) {
-        const itemHeight = 100;
-        const containerHeight = 500;
-        const totalItems = this.interests.length;
-        const copies = 5;
-        const middleCopy = Math.floor(copies / 2);
-
-        this.currentIndex = index;
-
-        // Calculate offset for the specific copy that was clicked
-        const targetIndex = copyIndex * totalItems + index;
-        const offset = containerHeight / 2 - itemHeight / 2 - (targetIndex * itemHeight);
-
-        // Set scrolling flag
-        this.isScrolling = true;
-
-        this.spinnerItems.style.transition = 'transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1)';
-        this.spinnerItems.style.transform = `translateY(${offset}px)`;
-
-        // After animation, snap back to middle copy if needed
-        setTimeout(() => {
-            if (copyIndex !== middleCopy) {
-                this.spinnerItems.style.transition = 'none';
-                const centerOffset = containerHeight / 2 - itemHeight / 2 - (middleCopy * totalItems + index) * itemHeight;
-                this.spinnerItems.style.transform = `translateY(${centerOffset}px)`;
-
-                setTimeout(() => {
-                    this.spinnerItems.style.transition = 'transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1)';
-                    this.isScrolling = false;
-                }, 50);
-            } else {
-                this.isScrolling = false;
-            }
-        }, 500);
-
-        // Update selected state and opacity based on distance
-        document.querySelectorAll('.spinner-item').forEach(item => {
-            const itemIndex = parseInt(item.dataset.index);
-            const distance = Math.abs(itemIndex - index);
-
-            item.classList.remove('selected', 'near-selected', 'far-selected');
-
-            if (distance === 0) {
-                item.classList.add('selected');
-            } else if (distance === 1) {
-                item.classList.add('near-selected');
-            } else if (distance === 2) {
-                item.classList.add('far-selected');
-            }
+    preloadImages() {
+        // Avoid a blank flash the first time each picture is shown
+        this.interests.forEach((interest) => {
+            const img = new Image();
+            img.src = interest.image;
         });
-
-        this.updateImage(index);
     }
 
-    scrollToIndex(index, animate = true, direction = 0) {
-        const itemHeight = 100;
-        const containerHeight = 500;
-        const totalItems = this.interests.length;
-        const copies = 5;
-        const middleCopy = Math.floor(copies / 2);
+    measure() {
+        // Read real sizes so the selected item is centred on every screen size
+        this.itemHeight = this.items[0].offsetHeight || 100;
+        this.containerHeight = this.wrapper.clientHeight || 500;
+    }
 
-        // Handle wrapping by using different copies
-        let targetCopy = middleCopy;
+    wrap(value) {
+        return ((value % this.count) + this.count) % this.count;
+    }
 
-        // If wrapping from last to first (going down)
-        if (this.currentIndex === totalItems - 1 && index === 0 && direction > 0) {
-            targetCopy = middleCopy + 1;
+    // ---- animation loop -------------------------------------------------
+
+    start() {
+        if (this.rafId === null) {
+            this.lastFrame = performance.now();
+            this.rafId = requestAnimationFrame((t) => this.tick(t));
         }
-        // If wrapping from first to last (going up)
-        else if (this.currentIndex === 0 && index === totalItems - 1 && direction < 0) {
-            targetCopy = middleCopy - 1;
-        }
+    }
 
-        this.currentIndex = index;
+    tick(now) {
+        const dt = Math.min((now - this.lastFrame) / 1000, 0.05);
+        this.lastFrame = now;
 
-        // Calculate offset using the appropriate copy
-        const targetIndex = targetCopy * totalItems + index;
-        const offset = containerHeight / 2 - itemHeight / 2 - (targetIndex * itemHeight);
-
-        // Set scrolling flag
-        this.isScrolling = true;
-
-        if (!animate) {
-            this.spinnerItems.style.transition = 'none';
-        } else {
-            this.spinnerItems.style.transition = 'transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1)';
-        }
-
-        this.spinnerItems.style.transform = `translateY(${offset}px)`;
-
-        if (!animate) {
-            setTimeout(() => {
-                this.spinnerItems.style.transition = 'transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1)';
-                this.isScrolling = false;
-            }, 50);
-        } else {
-            // After animation, snap back to middle copy if we wrapped
-            setTimeout(() => {
-                if (targetCopy !== middleCopy) {
-                    this.spinnerItems.style.transition = 'none';
-                    const centerOffset = containerHeight / 2 - itemHeight / 2 - (middleCopy * totalItems + index) * itemHeight;
-                    this.spinnerItems.style.transform = `translateY(${centerOffset}px)`;
-
-                    setTimeout(() => {
-                        this.spinnerItems.style.transition = 'transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1)';
-                        this.isScrolling = false;
-                    }, 50);
-                } else {
-                    this.isScrolling = false;
-                }
-            }, 500);
-        }
-
-        // Update selected state and opacity based on distance
-        document.querySelectorAll('.spinner-item').forEach(item => {
-            const itemIndex = parseInt(item.dataset.index);
-            const distance = Math.abs(itemIndex - index);
-
-            item.classList.remove('selected', 'near-selected', 'far-selected');
-
-            if (distance === 0) {
-                item.classList.add('selected');
-            } else if (distance === 1) {
-                item.classList.add('near-selected');
-            } else if (distance === 2) {
-                item.classList.add('far-selected');
+        if (this.spinning) {
+            // Random spin: fixed-length tween that slows down like a prize wheel
+            const t = Math.min((now - this.spinStart) / this.spinDuration, 1);
+            const eased = 1 - Math.pow(1 - t, 4);
+            this.pos = this.spinFrom + (this.target - this.spinFrom) * eased;
+            if (t >= 1) {
+                this.pos = this.target;
+                this.spinning = false;
             }
-        });
+        } else if (!this.dragging) {
+            const rate = this.ease;
+            const diff = this.target - this.pos;
+            this.pos += diff * (1 - Math.exp(-rate * dt));
 
-        this.updateImage(index);
+            if (Math.abs(this.target - this.pos) < 0.001) {
+                this.pos = this.target;
+            }
+        }
+
+        this.draw();
+
+        const settled = !this.dragging && !this.spinning && this.pos === this.target;
+        if (settled) {
+            this.rafId = null;
+            this.updateImage(this.wrap(Math.round(this.pos)));
+        } else {
+            // Update the picture as soon as the wheel is landing on an item
+            if (!this.dragging && !this.spinning && Math.abs(this.target - this.pos) < 0.5) {
+                this.updateImage(this.wrap(Math.round(this.target)));
+            }
+            this.rafId = requestAnimationFrame((t) => this.tick(t));
+        }
     }
 
-    handleScroll(e) {
+    draw() {
+        // Always draw from the middle copy: copies are identical, so wrapping is invisible
+        const middle = Math.floor(this.copies / 2) * this.count;
+        const displayIndex = middle + this.wrap(this.pos);
+        const offset = this.containerHeight / 2 - this.itemHeight / 2 - displayIndex * this.itemHeight;
+        this.spinnerItems.style.transform = `translate3d(0, ${offset}px, 0)`;
+
+        const centre = Math.round(displayIndex);
+        if (centre !== this.selectedGlobal) {
+            this.selectedGlobal = centre;
+            this.items.forEach((item, i) => {
+                const distance = Math.abs(i - centre);
+                item.classList.toggle('selected', distance === 0);
+                item.classList.toggle('near-selected', distance === 1);
+                item.classList.toggle('far-selected', distance === 2);
+            });
+        }
+    }
+
+    // ---- moves ------------------------------------------------------------
+
+    moveTo(target) {
+        this.target = target;
+        this.start();
+    }
+
+    step(delta) {
+        this.spinning = false;
+        // Step from where the wheel is heading, so quick scrolls add up cleanly
+        this.moveTo(Math.round(this.target) + delta);
+    }
+
+    handleWheel(e) {
         e.preventDefault();
+        if (this.dragging) return;
 
-        // Prevent scrolling during animation
-        if (this.isScrolling) {
-            return;
+        // Trackpads send many small deltas, mice send big ones: add them up
+        const scale = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? this.containerHeight : 1;
+        this.wheelAcc += e.deltaY * scale;
+
+        // One item per mouse notch, or per ~50px of trackpad scrolling
+        if (Math.abs(this.wheelAcc) >= 50) {
+            const dir = Math.sign(this.wheelAcc);
+            this.wheelAcc = 0;
+            // Don't let the wheel run too far ahead of what is on screen
+            if (Math.abs(this.target + dir - this.pos) <= 3) {
+                this.step(dir);
+            }
         }
 
-        const delta = e.deltaY > 0 ? 1 : -1;
-        let newIndex = this.currentIndex + delta;
+        clearTimeout(this.wheelTimer);
+        this.wheelTimer = setTimeout(() => { this.wheelAcc = 0; }, 150);
+    }
 
-        // Wrap around with seamless transition
-        if (newIndex < 0) {
-            newIndex = this.interests.length - 1;
-        } else if (newIndex >= this.interests.length) {
-            newIndex = 0;
-        }
+    addDragFunctionality() {
+        let startY = 0;
+        let startPos = 0;
+        let moved = false;
+        let lastY = 0;
+        let lastTime = 0;
+        let velocity = 0; // items per ms
 
-        this.scrollToIndex(newIndex, true, delta);
+        this.wrapper.addEventListener('pointerdown', (e) => {
+            if (e.button !== undefined && e.button !== 0) return;
+            this.dragging = true;
+            this.spinning = false;
+            moved = false;
+            startY = lastY = e.clientY;
+            lastTime = performance.now();
+            velocity = 0;
+            startPos = this.pos;
+            this.wrapper.setPointerCapture(e.pointerId);
+            this.wrapper.style.cursor = 'grabbing';
+            this.start();
+        });
+
+        this.wrapper.addEventListener('pointermove', (e) => {
+            if (!this.dragging) return;
+            if (Math.abs(e.clientY - startY) > 5) moved = true;
+
+            const now = performance.now();
+            const dt = now - lastTime;
+            if (dt > 0) {
+                const v = -(e.clientY - lastY) / this.itemHeight / dt;
+                velocity = velocity * 0.6 + v * 0.4;
+            }
+            lastY = e.clientY;
+            lastTime = now;
+
+            this.pos = startPos - (e.clientY - startY) / this.itemHeight;
+            this.target = this.pos;
+        });
+
+        const endDrag = (e) => {
+            if (!this.dragging) return;
+            this.dragging = false;
+            this.wrapper.style.cursor = 'grab';
+
+            if (!moved) {
+                // A tap/click: bring the tapped item to the centre
+                const el = document.elementFromPoint(e.clientX, e.clientY);
+                const item = el && el.closest('.spinner-item');
+                if (item) {
+                    const middle = Math.floor(this.copies / 2) * this.count;
+                    const displayIndex = middle + this.wrap(this.pos);
+                    const clicked = this.items.indexOf(item);
+                    this.moveTo(Math.round(this.pos + (clicked - displayIndex)));
+                    return;
+                }
+            }
+
+            // Let a flick carry on a little, then land on the nearest item
+            const stale = performance.now() - lastTime > 100;
+            const fling = stale ? 0 : Math.max(-4, Math.min(4, velocity * 180));
+            this.moveTo(Math.round(this.pos + fling));
+        };
+
+        this.wrapper.addEventListener('pointerup', endDrag);
+        this.wrapper.addEventListener('pointercancel', endDrag);
+        this.wrapper.style.cursor = 'grab';
     }
 
     spinToRandom() {
-        // Add multiple rotations for effect
-        const randomIndex = Math.floor(Math.random() * this.interests.length);
-        const extraSpins = 2 + Math.floor(Math.random() * 3);
-        const totalIndex = randomIndex + (extraSpins * this.interests.length);
+        const current = this.wrap(Math.round(this.target));
+        let randomIndex = Math.floor(Math.random() * this.count);
+        if (this.count > 1 && randomIndex === current) {
+            randomIndex = (randomIndex + 1) % this.count;
+        }
+        const extraSpins = 2 + Math.floor(Math.random() * 2);
+        const forward = this.wrap(randomIndex - current);
 
-        // Animate through the spins
-        const itemHeight = 100;
-        const containerHeight = 500;
-        const finalOffset = containerHeight / 2 - itemHeight / 2 - (totalIndex * itemHeight);
-
-        this.spinnerItems.style.transition = 'transform 2s cubic-bezier(0.25, 0.46, 0.45, 0.94)';
-        this.spinnerItems.style.transform = `translateY(${finalOffset}px)`;
-
-        setTimeout(() => {
-            this.scrollToIndex(randomIndex, false);
-        }, 2000);
+        this.spinFrom = this.pos;
+        this.spinStart = performance.now();
+        this.spinDuration = 2600;
+        this.spinning = true;
+        this.moveTo(Math.round(this.target) + extraSpins * this.count + forward);
     }
 
     updateImage(index) {
+        if (index === this.shownIndex) return;
         const interest = this.interests[index];
         if (this.interestImage && interest) {
-            // Simply update the image (no transition needed since it spins continuously)
+            this.shownIndex = index;
             this.interestImage.src = interest.image;
             this.interestImage.alt = interest.name;
 
-            // Handle image load errors
             this.interestImage.onerror = () => {
                 console.log(`Image not found: ${interest.image}`);
             };
