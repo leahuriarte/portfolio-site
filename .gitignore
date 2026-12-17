@@ -52,5 +52,6 @@ logs
 # Temporary files
 *.tmp
 *.temp
-images/.DS_Store
-images/.DS_Store
+
+# Claude Code local settings
+.claude/
